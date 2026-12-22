@@ -62,6 +62,7 @@ curl -sL yabs.sh | bash -s -- -flags
 | -j | Prints a JSON representation of the results to the screen |
 | -w \<filename\> | Writes the JSON results to a file using the file name provided |
 | -s \<url\> | Sends a JSON representation of the results to the designated URL(s) (see section below) |
+| -p \<servers\> | Uses custom iperf server(s) instead of the defaults; format entries as `host:port_range:name:location:network_modes` and separate multiple servers with commas (example: `-p "example.com:5201-5210:MyServer:New York (10G):IPv4\|IPv6"`) |
 
 Options can be grouped together to skip multiple tests, i.e. `-fg` to skip the disk and system performance tests (effectively only testing network performance).
 
