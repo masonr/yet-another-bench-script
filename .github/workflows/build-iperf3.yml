@@ -270,8 +270,8 @@ jobs:
           : > clean-binaries.sha256
 
           # Poll each analysis until it completes; VirusTotal scans can take a few
-          # minutes after upload, so allow up to ~5 minutes per binary (10 polls,
-          # 30s apart) before giving up. Files are processed sequentially, so by
+          # minutes after upload, so allow up to ~10 minutes per binary (10 polls,
+          # 60s apart) before giving up. Files are processed sequentially, so by
           # the time the first completes the rest are usually already done.
           while IFS=':' read -r filename analysis_id; do
             echo "Retrieving results for $filename (ID: $analysis_id)..."
@@ -287,8 +287,8 @@ jobs:
 
               status=$(echo "$result_response" | jq -r '.data.attributes.status // "unknown"')
               [ "$status" = "completed" ] && break
-              echo "$filename still scanning (attempt $attempts of 10), waiting 30s..."
-              sleep 30
+              echo "$filename still scanning (attempt $attempts of 10), waiting 60s..."
+              sleep 60
             done
 
             if [ "$status" = "completed" ]; then
@@ -315,7 +315,7 @@ jobs:
               echo "| $filename | $status_text | $malicious | $suspicious | $undetected | [$file_hash]($vt_url) |" >> scan_results.md
 
             else
-              echo "| $filename | ⏳ Timed out | N/A | N/A | N/A | Scan did not complete in ~5 min |" >> scan_results.md
+              echo "| $filename | ⏳ Timed out | N/A | N/A | N/A | Scan did not complete in ~10 min |" >> scan_results.md
               ALL_CLEAN=false
             fi
 
