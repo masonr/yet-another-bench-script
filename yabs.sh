@@ -237,7 +237,7 @@ function verify_bin {
 	if [[ -n $LOCAL_CURL ]]; then
 		SUMS=$(curl -sfL --connect-timeout 5 --retry 5 --retry-delay 0 "$SUMS_URL")
 	else
-		SUMS=$(wget -qO- -T 5 -t 5 -w 0 "$SUMS_URL")
+		SUMS=$(wget -qO- -T 5 "$SUMS_URL" 2>/dev/null)
 	fi
 	if [[ -z $SUMS ]]; then
 		VERIFY_ERR="checksum file $4 is missing from release $2"
@@ -248,15 +248,18 @@ function verify_bin {
 		VERIFY_ERR="no checksum for $3 in $4 of release $2"
 		return 1
 	fi
+	# refuse to run the binary (rather than skip the check) if no hash tool is found
 	if command -v sha256sum >/dev/null 2>&1; then
-		ACTUAL=$(sha256sum "$1")
+		ACTUAL=$(sha256sum "$1" | awk '{ print $1 }')
 	elif command -v shasum >/dev/null 2>&1; then
-		ACTUAL=$(shasum -a 256 "$1")
+		ACTUAL=$(shasum -a 256 "$1" | awk '{ print $1 }')
+	elif command -v openssl >/dev/null 2>&1; then
+		ACTUAL=$(openssl dgst -sha256 "$1" | awk '{ print $NF }')
 	else
-		VERIFY_ERR="sha256sum is not available to verify $3"
+		VERIFY_ERR="no sha256sum, shasum or openssl found to verify $3"
 		return 1
 	fi
-	if [[ "${ACTUAL%% *}" != "$EXPECTED" ]]; then
+	if [[ "$ACTUAL" != "$EXPECTED" ]]; then
 		VERIFY_ERR="checksum mismatch for $3 from release $2"
 		return 1
 	fi
