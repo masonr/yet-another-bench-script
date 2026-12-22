@@ -20,7 +20,12 @@ toolchains for maximum portability.
 
 At runtime, yabs.sh auto-detects the latest `fio-*`/`iperf3-*` release via the
 repository's releases feed and downloads the appropriate binary for the host
-architecture. If the lookup fails, it falls back to a pinned release tag.
+architecture. If the lookup fails, it falls back to a pinned release tag. Before
+running a downloaded binary, yabs.sh checks it with `sha256sum` against the
+`fio-checksums.sha256`/`iperf3-checksums.sha256` file published with the same
+release. If the checksum file is missing, has no entry for the architecture, or
+the hash doesn't match, the binary is not run (fio falls back to the dd disk test
+and the iperf3 network test is skipped).
 
 Naturally, there is a security risk to your machine and its contents by running
 this script since, after all, this is just a script on the internet. You'll
