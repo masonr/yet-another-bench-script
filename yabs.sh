@@ -476,12 +476,12 @@ fi
 rm "$DATE.test"
 mkdir -p "$YABS_PATH"
 
-# trap CTRL+C signals to exit script cleanly
-trap catch_abort INT
+# trap interrupt, termination, and hangup signals to exit script cleanly
+trap catch_abort INT TERM HUP
 
 # catch_abort
-# Purpose: This method will catch CTRL+C signals in order to exit the script cleanly and remove
-#          yabs-related files.
+# Purpose: This method will catch interrupt, termination, and hangup signals in order to exit
+#          the script cleanly and remove yabs-related files.
 function catch_abort() {
 	echo -e "\n** Aborting YABS. Cleaning up files...\n"
 	rm -rf "$YABS_PATH"
@@ -640,12 +640,13 @@ function dd_test {
 	DISK_READ_TEST_AVG=$(awk -v a="$DISK_READ_TEST_AVG" 'BEGIN { print a / 3 }')
 }
 
-# check if disk performance is being tested and the host has required space (2G)
+# check if disk performance is being tested and the host has required space, including a
+# safety margin so the test file does not consume all remaining free space while running
 AVAIL_SPACE=$(df -k . | awk 'NR==2{print $4}')
-if [[ -z "$SKIP_FIO" && "$AVAIL_SPACE" -lt 2097152 && "$ARCH" != "aarch64" && "$ARCH" != "arm" && "$ARCH" != "riscv64" ]]; then # 2GB = 2097152KB
-	echo -e "\nLess than 2GB of space available. Skipping disk test..."
-elif [[ -z "$SKIP_FIO" && "$AVAIL_SPACE" -lt 524288 && ("$ARCH" = "aarch64" || "$ARCH" = "arm" || "$ARCH" = "riscv64") ]]; then # 512MB = 524288KB
-	echo -e "\nLess than 512MB of space available. Skipping disk test..."
+if [[ -z "$SKIP_FIO" && "$AVAIL_SPACE" -lt 3145728 && "$ARCH" != "aarch64" && "$ARCH" != "arm" && "$ARCH" != "riscv64" ]]; then # 3GB = 3145728KB
+	echo -e "\nLess than 3GB of space available. Skipping disk test..."
+elif [[ -z "$SKIP_FIO" && "$AVAIL_SPACE" -lt 786432 && ("$ARCH" = "aarch64" || "$ARCH" = "arm" || "$ARCH" = "riscv64") ]]; then # 768MB = 786432KB
+	echo -e "\nLess than 768MB of space available. Skipping disk test..."
 # if the skip disk flag was set, skip the disk performance test, otherwise test disk performance
 elif [ -z "$SKIP_FIO" ]; then
 	# Perform ZFS filesystem detection and determine if we have enough free space according to spa_asize_inflation
