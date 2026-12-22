@@ -12,7 +12,11 @@ on:
     - cron: '47 5 * * *'
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # Holy Build Box image pinned by digest (tag: latest)
+  HBB_IMAGE: phusion/holy-build-box-64@sha256:7e308482f2300ddf68e8f76c76cdba24ea70341493a25091c45029ef74787157
 
 jobs:
   check-release:
@@ -20,29 +24,33 @@ jobs:
     outputs:
       latest-version: ${{ steps.get-version.outputs.version }}
       should-build: ${{ steps.check-version.outputs.should-build }}
+      source-sha256: ${{ steps.source-hash.outputs.sha256 }}
     steps:
       - name: Get latest iperf3 release
         id: get-version
         run: |
           # Get the latest release tag from GitHub API (e.g. "3.19")
           LATEST_VERSION=$(curl -4 --retry 5 --retry-delay 2 --connect-timeout 15 -s https://api.github.com/repos/esnet/iperf/releases/latest | jq -r '.tag_name')
-          echo "Latest iperf3 version: $LATEST_VERSION"
           if [ -z "$LATEST_VERSION" ] || [ "$LATEST_VERSION" = "null" ]; then
             echo "Failed to determine latest iperf3 version"
             exit 1
           fi
+          # the tag is used in paths, URLs and release names, so reject anything unexpected
+          if [[ ! "$LATEST_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Unexpected iperf3 version format, refusing to build"
+            exit 1
+          fi
+          echo "Latest iperf3 version: $LATEST_VERSION"
           echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
 
       - name: Check if version exists in releases
         id: check-version
         run: |
-          VERSION="${{ steps.get-version.outputs.version }}"
-
           # Check if this version already exists in our releases
-          if gh release view "iperf3-$VERSION" --repo ${{ github.repository }} >/dev/null 2>&1; then
+          if gh release view "iperf3-$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # an existing release normally skips the build, but a manual dispatch with
             # force=true rebuilds anyway (e.g. to add a new architecture to the assets)
-            if [ "${{ inputs.force }}" = "true" ]; then
+            if [ "$FORCE" = "true" ]; then
               echo "Version $VERSION already exists but force rebuild requested"
               echo "should-build=true" >> $GITHUB_OUTPUT
             else
@@ -55,6 +63,21 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.get-version.outputs.version }}
+          FORCE: ${{ inputs.force }}
+
+      - name: Hash upstream source tarball
+        id: source-hash
+        if: steps.check-version.outputs.should-build == 'true'
+        env:
+          VERSION: ${{ steps.get-version.outputs.version }}
+        run: |
+          # every build leg and the release verify the upstream source against this hash,
+          # so all binaries and the attached source tarball are built from the same bytes
+          curl -fL -4 --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/esnet/iperf/archive/$VERSION.tar.gz" -o source.tar.gz
+          SHA256=$(sha256sum source.tar.gz | cut -d' ' -f1)
+          echo "Upstream source sha256: $SHA256"
+          echo "sha256=$SHA256" >> $GITHUB_OUTPUT
 
   build:
     needs: check-release
@@ -70,18 +93,23 @@ jobs:
           - arch: x64
             cross: x86_64-linux-musl
             host: x86_64-linux-musl
+            toolchain-sha256: c5d410d9f82a4f24c549fe5d24f988f85b2679b452413a9f7e5f7b956f2fe7ea
           - arch: x86
             cross: i686-linux-musl
             host: i686-linux-musl
+            toolchain-sha256: 93bd5504d5d0349258c43d7a668b506acbd627d31c0843a96e4b4c47b27a0180
           - arch: aarch64
             cross: aarch64-linux-musl
             host: aarch64-linux-gnu
+            toolchain-sha256: c909817856d6ceda86aa510894fa3527eac7989f0ef6e87b5721c58737a06c38
           - arch: arm
             cross: arm-linux-musleabihf
             host: arm-linux-gnueabihf
+            toolchain-sha256: 11e155a090789c854afb5d91e57c81f441ccdb92f7f277789c3a6d5884a68e58
           - arch: riscv64
             cross: riscv64-linux-musl
             host: riscv64-linux-gnu
+            toolchain-sha256: db0bc413bd4a93f2012cc74b9ba0c4af29d8bc18b88e9c61998738ccb918604b
 
     steps:
       - name: Create compilation script
@@ -104,11 +132,11 @@ jobs:
           yum install -y xz
 
           # download musl cross compilation toolchain - mirrored as a release asset on
-          # this repo since musl.cc blocks GitHub Actions IP ranges (musl.cc fallback
-          # kept for local runs)
+          # this repo since musl.cc blocks GitHub Actions IP ranges - and verify it
+          # against the hash pinned in the build matrix
           cd ~
-          curl -fL -4 --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/masonr/yet-another-bench-script/releases/download/toolchains/$CROSS-cross.tgz" -o "$CROSS-cross.tgz" \
-            || curl -fL -4 --retry 5 --retry-delay 2 --connect-timeout 15 "https://musl.cc/$CROSS-cross.tgz" -o "$CROSS-cross.tgz"
+          curl -fL -4 --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/masonr/yet-another-bench-script/releases/download/toolchains/$CROSS-cross.tgz" -o "$CROSS-cross.tgz"
+          echo "$TOOLCHAIN_SHA256  $CROSS-cross.tgz" | sha256sum -c -
           tar xf "$CROSS-cross.tgz"
 
           # Activate Holy Build Box exe compilation environment
@@ -116,7 +144,8 @@ jobs:
 
           # download and compile iperf3
           cd ~
-          curl -L -4 --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/esnet/iperf/archive/$VERSION.tar.gz" -o "iperf.tar.gz"
+          curl -fL -4 --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/esnet/iperf/archive/$VERSION.tar.gz" -o "iperf.tar.gz"
+          echo "$SOURCE_SHA256  iperf.tar.gz" | sha256sum -c -
           tar xf iperf.tar.gz
           cd iperf-*
           # -no-pie must be set via LDFLAGS at configure time (passing it to make overrides automake's LDFLAGS and
@@ -136,17 +165,26 @@ jobs:
           chmod +x compile-iperf3.sh
 
       - name: Compile iperf3 binary
+        env:
+          ARCH: ${{ matrix.arch }}
+          CROSS: ${{ matrix.cross }}
+          HOST: ${{ matrix.host }}
+          TOOLCHAIN_SHA256: ${{ matrix.toolchain-sha256 }}
+          VERSION: ${{ needs.check-release.outputs.latest-version }}
+          SOURCE_SHA256: ${{ needs.check-release.outputs.source-sha256 }}
         run: |
           # Use musl cross-compilation for all architectures
-          docker run --rm -v $(pwd):/io --env ARCH=${{ matrix.arch }} --env CROSS=${{ matrix.cross }} --env HOST=${{ matrix.host }} --env VERSION="${{ needs.check-release.outputs.latest-version }}" phusion/holy-build-box-64:latest bash /io/compile-iperf3.sh
+          docker run --rm -v "$(pwd)":/io --env ARCH --env CROSS --env HOST --env TOOLCHAIN_SHA256 --env VERSION --env SOURCE_SHA256 "$HBB_IMAGE" bash /io/compile-iperf3.sh
 
       - name: Verify binary
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          ls -la iperf3_${{ matrix.arch }}
-          file iperf3_${{ matrix.arch }}
+          ls -la "iperf3_$ARCH"
+          file "iperf3_$ARCH"
 
       - name: Upload binary as artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: iperf3_${{ matrix.arch }}
           path: iperf3_${{ matrix.arch }}
@@ -161,15 +199,14 @@ jobs:
       all-clean: ${{ steps.scan-summary.outputs.all-clean }}
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
-        continue-on-error: true
 
       - name: Prepare binaries for scanning
         run: |
           mkdir -p scan-binaries
-          find artifacts -name "iperf3_*" -type f -exec cp {} scan-binaries/ \; || true
+          find artifacts -name "iperf3_*" -type f -exec cp {} scan-binaries/ \;
           ls -la scan-binaries/
 
           # Check if we have at least the x64 binary
@@ -180,12 +217,15 @@ jobs:
 
       - name: Upload binaries to VirusTotal and scan
         id: virustotal-upload
+        env:
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
         run: |
           echo "## VirusTotal Scan Results" > scan_results.md
           echo "| Binary | Status | Malicious | Suspicious | Undetected | VirusTotal URL |" >> scan_results.md
           echo "|--------|--------|-----------|------------|------------|----------------|" >> scan_results.md
 
-          ALL_CLEAN=true
+          UPLOAD_OK=true
+          : > analysis_ids.txt
 
           for binary in scan-binaries/iperf3_*; do
             filename=$(basename "$binary")
@@ -196,7 +236,7 @@ jobs:
               --url https://www.virustotal.com/api/v3/files \
               --header 'accept: application/json' \
               --header 'content-type: multipart/form-data' \
-              --header "x-apikey: ${{ secrets.VIRUSTOTAL_API_KEY }}" \
+              --header "x-apikey: $VIRUSTOTAL_API_KEY" \
               --form "file=@$binary")
 
             analysis_id=$(echo "$upload_response" | jq -r '.data.id')
@@ -205,7 +245,7 @@ jobs:
             if [ "$analysis_id" = "null" ] || [ -z "$analysis_id" ]; then
               echo "Failed to upload $filename to VirusTotal"
               echo "| $filename | Upload Failed | N/A | N/A | N/A | N/A |" >> scan_results.md
-              ALL_CLEAN=false
+              UPLOAD_OK=false
               continue
             fi
 
@@ -213,10 +253,21 @@ jobs:
             echo "${filename}:${analysis_id}" >> analysis_ids.txt
           done
 
+          echo "upload_ok=$UPLOAD_OK" >> $GITHUB_OUTPUT
+
       - name: Retrieve VirusTotal scan results
         id: get-results
+        env:
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+          UPLOAD_OK: ${{ steps.virustotal-upload.outputs.upload_ok }}
         run: |
-          ALL_CLEAN=true
+          # a binary that never reached VirusTotal must block the release
+          ALL_CLEAN=false
+          [ "$UPLOAD_OK" = "true" ] && ALL_CLEAN=true
+
+          # hashes of the binaries with a completed clean result; create-release only
+          # publishes these exact files
+          : > clean-binaries.sha256
 
           # Poll each analysis until it completes; VirusTotal scans can take a few
           # minutes after upload, so allow up to ~5 minutes per binary (10 polls,
@@ -224,6 +275,7 @@ jobs:
           # the time the first completes the rest are usually already done.
           while IFS=':' read -r filename analysis_id; do
             echo "Retrieving results for $filename (ID: $analysis_id)..."
+            local_hash=$(sha256sum "scan-binaries/$filename" | cut -d' ' -f1)
 
             status="queued"
             for ((attempts=1; attempts<=10; attempts++)); do
@@ -231,7 +283,7 @@ jobs:
               result_response=$(curl -4 --retry 5 --retry-delay 2 --connect-timeout 15 -s --request GET \
                 --url "https://www.virustotal.com/api/v3/analyses/$analysis_id" \
                 --header 'accept: application/json' \
-                --header "x-apikey: ${{ secrets.VIRUSTOTAL_API_KEY }}")
+                --header "x-apikey: $VIRUSTOTAL_API_KEY")
 
               status=$(echo "$result_response" | jq -r '.data.attributes.status // "unknown"')
               [ "$status" = "completed" ] && break
@@ -252,8 +304,12 @@ jobs:
               if [ "$malicious" -gt 0 ] || [ "$suspicious" -gt 0 ]; then
                 status_text="⚠️ FLAGGED"
                 ALL_CLEAN=false
+              elif [ "$file_hash" != "$local_hash" ]; then
+                status_text="⚠️ Hash mismatch"
+                ALL_CLEAN=false
               else
                 status_text="✅ Clean"
+                echo "$local_hash  $filename" >> clean-binaries.sha256
               fi
 
               echo "| $filename | $status_text | $malicious | $suspicious | $undetected | [$file_hash]($vt_url) |" >> scan_results.md
@@ -265,6 +321,14 @@ jobs:
 
           done < analysis_ids.txt
 
+          # every binary that was built must have a completed clean result
+          for binary in scan-binaries/iperf3_*; do
+            if ! grep -q "  $(basename "$binary")$" clean-binaries.sha256; then
+              echo "$(basename "$binary") has no clean VirusTotal result"
+              ALL_CLEAN=false
+            fi
+          done
+
           echo "all_clean=$ALL_CLEAN" >> $GITHUB_OUTPUT
 
           # Add summary to GitHub step summary
@@ -272,9 +336,9 @@ jobs:
 
       - name: Create scan summary
         id: scan-summary
+        env:
+          ALL_CLEAN: ${{ steps.get-results.outputs.all_clean }}
         run: |
-          ALL_CLEAN="${{ steps.get-results.outputs.all_clean }}"
-
           # Pass the scan results through as a multi-line output (heredoc delimiter
           # syntax) so the markdown table renders correctly in the release body
           {
@@ -285,31 +349,42 @@ jobs:
           echo "all-clean=$ALL_CLEAN" >> $GITHUB_OUTPUT
 
       - name: Upload scan results as artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: virustotal-scan-results
           path: |
             scan_results.md
             analysis_ids.txt
+            clean-binaries.sha256
           retention-days: 30
 
   create-release:
     needs: [check-release, build, virustotal-scan]
     if: needs.check-release.outputs.should-build == 'true' && needs.virustotal-scan.outputs.all-clean == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
-          # Continue even if some artifacts (like arm) failed
-        continue-on-error: true
+
+      - name: Download VirusTotal scan results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: virustotal-scan-results
+          path: vt-results
 
       - name: Prepare release assets
         run: |
           mkdir -p release-assets
-          # Move all binaries to release-assets directory
-          find artifacts -name "iperf3_*" -type f -exec cp {} release-assets/ \; || true
+          # Copy only the binaries VirusTotal scanned clean, and check they are the
+          # exact files that were scanned
+          while read -r _ name; do
+            find artifacts -path "*/$name/$name" -type f -exec cp {} release-assets/ \;
+          done < vt-results/clean-binaries.sha256
+          (cd release-assets && sha256sum -c ../vt-results/clean-binaries.sha256)
           ls -la release-assets/
 
           # Check if we have at least the x64 binary
@@ -319,10 +394,14 @@ jobs:
           fi
 
       - name: Download upstream source tarball
+        env:
+          VERSION: ${{ needs.check-release.outputs.latest-version }}
+          SOURCE_SHA256: ${{ needs.check-release.outputs.source-sha256 }}
         run: |
           # Attach the exact upstream source these binaries were built from
           # (iperf3 is BSD-3-Clause; retain the copyright notice with distribution)
-          curl -L --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/esnet/iperf/archive/${{ needs.check-release.outputs.latest-version }}.tar.gz" -o "release-assets/iperf-${{ needs.check-release.outputs.latest-version }}.tar.gz"
+          curl -fL --retry 5 --retry-delay 2 --connect-timeout 15 "https://github.com/esnet/iperf/archive/$VERSION.tar.gz" -o "release-assets/iperf-$VERSION.tar.gz"
+          echo "$SOURCE_SHA256  release-assets/iperf-$VERSION.tar.gz" | sha256sum -c -
           ls -la release-assets/
 
       - name: Generate SHA256 checksums
@@ -345,14 +424,8 @@ jobs:
             echo "arm-note=**Note:** ARM 32-bit binary compilation failed (known issue with iperf3 versions >3.15). Other architectures compiled successfully." >> $GITHUB_OUTPUT
           fi
 
-      - name: Download VirusTotal scan results
-        uses: actions/download-artifact@v4
-        with:
-          name: virustotal-scan-results
-          path: vt-results
-
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: iperf3-${{ needs.check-release.outputs.latest-version }}
           name: iperf3 ${{ needs.check-release.outputs.latest-version }} Static Binaries
@@ -400,16 +473,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Send failure notification
+        env:
+          VERSION: ${{ needs.check-release.outputs.latest-version }}
+          ALL_CLEAN: ${{ needs.virustotal-scan.outputs.all-clean }}
+          SCAN_RESULTS: ${{ needs.virustotal-scan.outputs.scan-results }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           echo "## ⚠️ iperf3 Build Failed" >> $GITHUB_STEP_SUMMARY
-          echo "Version: ${{ needs.check-release.outputs.latest-version }}" >> $GITHUB_STEP_SUMMARY
+          echo "Version: $VERSION" >> $GITHUB_STEP_SUMMARY
 
-          if [ "${{ needs.virustotal-scan.outputs.all-clean }}" == "false" ]; then
+          if [ "$ALL_CLEAN" == "false" ]; then
             echo "**Reason:** VirusTotal scan detected issues with one or more binaries" >> $GITHUB_STEP_SUMMARY
             echo "**Scan Results:**" >> $GITHUB_STEP_SUMMARY
-            echo "${{ needs.virustotal-scan.outputs.scan-results }}" >> $GITHUB_STEP_SUMMARY
+            echo "$SCAN_RESULTS" >> $GITHUB_STEP_SUMMARY
           else
             echo "**Reason:** Build compilation failed" >> $GITHUB_STEP_SUMMARY
           fi
 
-          echo "Check the workflow logs for details: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY
+          echo "Check the workflow logs for details: $RUN_URL" >> $GITHUB_STEP_SUMMARY

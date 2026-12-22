@@ -208,17 +208,59 @@ fi
 
 # determine which repo release tags to pull the precompiled fio/iperf3 binaries from:
 # auto-detect the latest matching releases from the repo's releases feed and fall
-# back to the pinned tags below if the lookup fails
+# back to the pinned tags below if the lookup fails or returns an unexpected tag
 FIO_BIN_TAG="fio-3.42" # pinned fallback fio release
 IPERF_BIN_TAG="iperf3-3.21" # pinned fallback iperf3 release
 if [[ -z $SKIP_FIO || -z $SKIP_IPERF ]]; then
 	BIN_RELEASES_FEED=$($IP_CHECK_CMD https://github.com/masonr/yet-another-bench-script/releases.atom 2>/dev/null)
-	FIO_BIN_TAG_LATEST=$(echo "$BIN_RELEASES_FEED" | grep -oE 'fio-[0-9]+\.[0-9]+' | head -n 1)
-	IPERF_BIN_TAG_LATEST=$(echo "$BIN_RELEASES_FEED" | grep -oE 'iperf3-[0-9]+\.[0-9]+' | head -n 1)
-	[[ -n $FIO_BIN_TAG_LATEST ]] && FIO_BIN_TAG=$FIO_BIN_TAG_LATEST
-	[[ -n $IPERF_BIN_TAG_LATEST ]] && IPERF_BIN_TAG=$IPERF_BIN_TAG_LATEST
+	FIO_BIN_TAG_LATEST=$(echo "$BIN_RELEASES_FEED" | grep -oE 'fio-[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+	IPERF_BIN_TAG_LATEST=$(echo "$BIN_RELEASES_FEED" | grep -oE 'iperf3-[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+	[[ $FIO_BIN_TAG_LATEST =~ ^fio-[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] && FIO_BIN_TAG=$FIO_BIN_TAG_LATEST
+	[[ $IPERF_BIN_TAG_LATEST =~ ^iperf3-[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] && IPERF_BIN_TAG=$IPERF_BIN_TAG_LATEST
 	unset FIO_BIN_TAG_LATEST IPERF_BIN_TAG_LATEST BIN_RELEASES_FEED
 fi
+
+# verify_bin
+# Purpose: Checks a downloaded fio/iperf3 binary against the SHA-256 checksum file
+#          published with the same release before it is allowed to run
+# Parameters:
+#          1. FILE - path to the downloaded binary
+#          2. TAG - the release tag the binary was downloaded from
+#          3. ASSET - the release asset name (e.g. fio_x64, iperf3_aarch64)
+#          4. SUMS_FILE - the release's checksum file (e.g. fio-checksums.sha256)
+# Returns:
+#          0 if the binary matches its published hash, 1 otherwise (VERIFY_ERR
+#          holds the reason)
+function verify_bin {
+	local SUMS_URL="https://github.com/masonr/yet-another-bench-script/releases/download/$2/$4"
+	local SUMS EXPECTED ACTUAL
+	if [[ -n $LOCAL_CURL ]]; then
+		SUMS=$(curl -sfL --connect-timeout 5 --retry 5 --retry-delay 0 "$SUMS_URL")
+	else
+		SUMS=$(wget -qO- -T 5 -t 5 -w 0 "$SUMS_URL")
+	fi
+	if [[ -z $SUMS ]]; then
+		VERIFY_ERR="checksum file $4 is missing from release $2"
+		return 1
+	fi
+	EXPECTED=$(echo "$SUMS" | awk -v asset="$3" '$2 == asset || $2 == "*" asset { print $1; exit }')
+	if [[ ! $EXPECTED =~ ^[0-9a-f]{64}$ ]]; then
+		VERIFY_ERR="no checksum for $3 in $4 of release $2"
+		return 1
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		ACTUAL=$(sha256sum "$1")
+	elif command -v shasum >/dev/null 2>&1; then
+		ACTUAL=$(shasum -a 256 "$1")
+	else
+		VERIFY_ERR="sha256sum is not available to verify $3"
+		return 1
+	fi
+	if [[ "${ACTUAL%% *}" != "$EXPECTED" ]]; then
+		VERIFY_ERR="checksum mismatch for $3 from release $2"
+		return 1
+	fi
+}
 
 # format_size
 # Purpose: Formats raw disk and memory sizes from kibibytes (KiB) to largest unit
@@ -717,6 +759,11 @@ fi
 			echo -en "\r\033[0K"
 			echo -e "Fio binary download failed. Running dd test as fallback...."
 			DD_FALLBACK=True
+		elif ! verify_bin "$DISK_PATH/fio" "$FIO_BIN_TAG" "fio_$ARCH" "fio-checksums.sha256"; then # refuse to run an unverified fio binary
+			rm -f "$DISK_PATH/fio"
+			echo -en "\r\033[0K"
+			echo -e "Fio binary verification failed ($VERIFY_ERR). Running dd test as fallback...."
+			DD_FALLBACK=True
 		else
 			chmod +x "$DISK_PATH/fio"
 			FIO_CMD=$DISK_PATH/fio
@@ -932,7 +979,10 @@ if [ -z "$SKIP_IPERF" ]; then
 		fi
 
 		if [ ! -s "$IPERF_PATH/iperf3" ]; then # ensure iperf3 binary downloaded successfully
-			IPERF_DL_FAIL=True
+			IPERF_DL_FAIL="download failed"
+		elif ! verify_bin "$IPERF_PATH/iperf3" "$IPERF_BIN_TAG" "iperf3_$ARCH" "iperf3-checksums.sha256"; then # refuse to run an unverified iperf3 binary
+			rm -f "$IPERF_PATH/iperf3"
+			IPERF_DL_FAIL="verification failed ($VERIFY_ERR)"
 		else
 			chmod +x "$IPERF_PATH/iperf3"
 			IPERF_CMD=$IPERF_PATH/iperf3
@@ -998,7 +1048,7 @@ if [ -z "$SKIP_IPERF" ]; then
 		[ -n "$IPV6_CHECK" ] && launch_iperf "IPv6"
 		[[ -n $JSON ]] && JSON_RESULT=${JSON_RESULT::${#JSON_RESULT}-1} && JSON_RESULT+=']'
 	else
-		echo -e "\niperf3 binary download failed. Skipping iperf network tests..."
+		echo -e "\niperf3 binary $IPERF_DL_FAIL. Skipping iperf network tests..."
 	fi
 fi
 
