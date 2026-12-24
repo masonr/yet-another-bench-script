@@ -50,8 +50,8 @@ curl -sL yabs.sh | bash -s -- -flags
 | -b | Forces use of pre-compiled binaries from repo over local packages |
 | -f/-d | Disables the fio (disk performance) test |
 | -i | Disables the iperf (network performance) test |
-| -g | Disables the Geekbench (system performance) test |
-| -n | Skips the network information lookup and print out |
+| -g | Disables the Geekbench (system performance) test; without this flag, successful results are uploaded and publicly visible on browser.geekbench.com |
+| -n | Skips the network information lookup and printout (ip6.me and ip-api.com) |
 | -h | Prints the help message with usage, flags detected, and local package (fio/iperf) status |
 | -r | Reduces the number of iperf locations (Scaleway/Clouvider LON+NYC) to lessen bandwidth usage |
 | -4 | Runs a Geekbench 4 test and disables the Geekbench 6 test |
@@ -94,7 +94,7 @@ Example JSON output: [example.json](bin/example.json).
 
 * **[fio](https://github.com/axboe/fio)** - the most comprehensive I/O testing software available, fio grants the ability to evaluate disk performance in a variety of methods with a variety of options. Four random read and write fio disk tests are conducted as part of this script with 4k, 64k, 512k, and 1m block sizes. The tests are designed to evaluate disk throughput in near-real world (using random) scenarios with a 50/50 split (50% reads and 50% writes per test).
 * **[iperf3](https://github.com/esnet/iperf)** - the industry standard for testing download and upload speeds to various locations. This script utilizes iperf3 with 8 parallel threads and tests both download and upload speeds. If an iperf server cannot provide a usable result after 3 tries, the speed test for that location/direction is reported as busy.
-* **[Geekbench](https://www.geekbench.com/)** - Geekbench is a benchmarking program that measures system performance, which is widely used in the tech community. The web URL is displayed to be able to see complete test and individual benchmark results and allow comparison to other geekbench'd systems. The claim URL to add the Geekbench result to your Geekbench profile is written to a file in the directory that this script is executed from. By default, Geekbench 6 is the only Geekbench test performed, however, Geekbench 4, 5, and/or 7 can also be toggled on by passing the appropriate flag.
+* **[Geekbench](https://www.geekbench.com/)** - Geekbench is a benchmarking program that measures system performance, which is widely used in the tech community. Successful results are uploaded to browser.geekbench.com and publicly visible. The web URL is displayed to be able to see complete test and individual benchmark results and allow comparison to other geekbench'd systems. The claim URL to add the Geekbench result to your Geekbench profile is written to a file in the directory that this script is executed from. By default, Geekbench 6 is the only Geekbench test performed, however, Geekbench 4, 5, and/or 7 can also be toggled on by passing the appropriate flag.
 
 ### Security Notice
 
