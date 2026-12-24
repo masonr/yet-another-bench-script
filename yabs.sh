@@ -483,8 +483,9 @@ trap catch_abort INT TERM HUP
 # Purpose: This method will catch interrupt, termination, and hangup signals in order to exit
 #          the script cleanly and remove yabs-related files.
 function catch_abort() {
-	echo -e "\n** Aborting YABS. Cleaning up files...\n"
+	# clean up before printing: with "| tee" the pipe may already be closed and the echo would end the script
 	rm -rf "$YABS_PATH"
+	echo -e "\n** Aborting YABS. Cleaning up files...\n"
 	unset LC_ALL
 	exit 0
 }
