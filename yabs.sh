@@ -318,14 +318,14 @@ else
 fi
 if [[ $ARCH = *riscv64* ]]; then
 	# RISC-V /proc/cpuinfo lacks "model name"; try lscpu, the uarch field, the device tree, then fall back to the base ISA string
-	[[ -n $LOCAL_LSCPU ]] && CPU_PROC=$(lscpu | grep "Model name" | sed 's/Model name: *//g')
+	[[ -n $LOCAL_LSCPU ]] && CPU_PROC=$(lscpu | grep -m1 "^Model name:" | sed 's/^Model name: *//g')
 	[[ -z $CPU_PROC ]] && CPU_PROC=$(awk -F: '/^uarch/ {print $2; exit}' /proc/cpuinfo | sed 's/^[ \t]*//;s/[ \t]*$//')
 	[[ -z $CPU_PROC && -r /proc/device-tree/model ]] && CPU_PROC=$(tr -d '\0' < /proc/device-tree/model)
 	[[ -z $CPU_PROC ]] && CPU_PROC="RISC-V"
 	CPU_ISA=$(awk -F: '/^isa/ {print $2; exit}' /proc/cpuinfo | sed 's/^[ \t]*//;s/[ \t]*$//')
 	[[ -n $CPU_ISA ]] && CPU_PROC="$CPU_PROC (${CPU_ISA%%_*})"
 elif [[ $ARCH = *aarch64* || $ARCH = *arm* ]] && [[ -n $LOCAL_LSCPU ]]; then
-	CPU_PROC=$(lscpu | grep "Model name" | sed 's/Model name: *//g')
+	CPU_PROC=$(lscpu | grep -m1 "^Model name:" | sed 's/^Model name: *//g')
 else
 	CPU_PROC=$(awk -F: '/model name/ {name=$2} END {print name}' /proc/cpuinfo | sed 's/^[ \t]*//;s/[ \t]*$//')
 fi
@@ -456,7 +456,7 @@ if [[ -n $JSON ]]; then
 	CPU_VIRT_BOOL=$([[ "$CPU_VIRT" = *Enabled* ]] && echo "true" || echo "false")
 	JSON_RESULT='{"version":"'$YABS_VERSION'","time":"'$TIME_START'","os":{"arch":"'$ARCH'","distro":"'$DISTRO'","kernel":"'$KERNEL'",'
 	JSON_RESULT+='"uptime":'$UPTIME_S',"vm":"'$VIRT'"},"net":{"ipv4":'$IPV4',"ipv6":'$IPV6'},"cpu":{"model":"'$CPU_PROC'","cores":'$CPU_CORES','
-	JSON_RESULT+='"freq":"'$CPU_FREQ'","aes":'$AES',"virt":'$CPU_VIRT_BOOL'},"mem":{"ram":'$TOTAL_RAM_RAW',"ram_units":"KiB","swap":'$TOTAL_SWAP_RAW',"swap_units":"KiB","disk":'$TOTAL_DISK_RAW',"disk_units":"KB"}'
+	JSON_RESULT+='"freq":"'$CPU_FREQ'","aes":'$AES',"virt":'$CPU_VIRT_BOOL'},"mem":{"ram":'$TOTAL_RAM_RAW',"ram_units":"KiB","swap":'$TOTAL_SWAP_RAW',"swap_units":"KiB","disk":'${TOTAL_DISK_RAW:-null}',"disk_units":"KB"}'
 fi
 
 if [ -z $SKIP_NET ]; then
@@ -586,9 +586,16 @@ function disk_test {
 		DISK_TEST=$(timeout 35 "$FIO_CMD" --name=rand_rw_"$BS" --ioengine=libaio --rw=randrw --rwmixread=50 --bs="$BS" --iodepth=64 --numjobs=2 --size="$FIO_SIZE" --runtime=30 --gtod_reduce=1 --direct=1 --filename="$DISK_PATH/test.fio" --group_reporting --minimal 2> /dev/null | grep rand_rw_"$BS")
 		DISK_IOPS_R=$(echo "$DISK_TEST" | awk -F';' '{print $8}')
 		DISK_IOPS_W=$(echo "$DISK_TEST" | awk -F';' '{print $49}')
-		DISK_IOPS=$(awk -v a="$DISK_IOPS_R" -v b="$DISK_IOPS_W" 'BEGIN { print a + b }')
 		DISK_TEST_R=$(echo "$DISK_TEST" | awk -F';' '{print $7}')
 		DISK_TEST_W=$(echo "$DISK_TEST" | awk -F';' '{print $48}')
+		# discard incomplete fio output so the dd fallback runs instead of producing invalid JSON
+		local FIO_NUM_RE='^[0-9]+([.][0-9]+)?$'
+		if [[ -z $DISK_TEST || ! $DISK_IOPS_R =~ $FIO_NUM_RE || ! $DISK_IOPS_W =~ $FIO_NUM_RE || ! $DISK_TEST_R =~ $FIO_NUM_RE || ! $DISK_TEST_W =~ $FIO_NUM_RE ]]; then
+			DISK_RESULTS=()
+			DISK_RESULTS_RAW=()
+			return 1
+		fi
+		DISK_IOPS=$(awk -v a="$DISK_IOPS_R" -v b="$DISK_IOPS_W" 'BEGIN { print a + b }')
 		DISK_TEST=$(awk -v a="$DISK_TEST_R" -v b="$DISK_TEST_W" 'BEGIN { print a + b }')
 		DISK_RESULTS_RAW+=( "$DISK_TEST" "$DISK_TEST_R" "$DISK_TEST_W" "$DISK_IOPS" "$DISK_IOPS_R" "$DISK_IOPS_W" )
 
@@ -843,7 +850,8 @@ fi
 			fi
 			DISK_COUNT=$((DISK_COUNT + 2))
 		done
-		[[ -n $JSON ]] && JSON_RESULT=${JSON_RESULT::${#JSON_RESULT}-1} && JSON_RESULT+=']'
+		[[ -n $JSON ]] && [[ "${JSON_RESULT: -1}" == ',' ]] && JSON_RESULT="${JSON_RESULT%,}"
+		[[ -n $JSON ]] && JSON_RESULT+=']'
 	fi
 fi
 
@@ -1050,7 +1058,8 @@ if [ -z "$SKIP_IPERF" ]; then
 		[ -n "$IPV4_CHECK" ] && launch_iperf "IPv4"
 		# check if the host has IPv6 connectivity, if so, run iperf3 IPv6 tests
 		[ -n "$IPV6_CHECK" ] && launch_iperf "IPv6"
-		[[ -n $JSON ]] && JSON_RESULT=${JSON_RESULT::${#JSON_RESULT}-1} && JSON_RESULT+=']'
+		[[ -n $JSON ]] && [[ "${JSON_RESULT: -1}" == ',' ]] && JSON_RESULT="${JSON_RESULT%,}"
+		[[ -n $JSON ]] && JSON_RESULT+=']'
 	else
 		echo -e "\niperf3 binary $IPERF_DL_FAIL. Skipping iperf network tests..."
 	fi
