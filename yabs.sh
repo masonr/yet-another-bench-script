@@ -12,7 +12,7 @@
 #             performance via fio. The script is designed to not require any dependencies
 #             - either compiled or installed - nor admin privileges to run.
 
-YABS_VERSION="v2026-12-22"
+YABS_VERSION="v2026-12-24"
 
 echo -e '# ## ## ## ## ## ## ## ## ## ## ## ## ## ## ## ## ## #'
 echo -e '#              Yet-Another-Bench-Script              #'
@@ -160,9 +160,9 @@ if [ -n "$PRINT_HELP" ]; then
 	echo -e "       -j : print jsonified YABS results at conclusion of test"
 	echo -e "       -w <filename> : write jsonified YABS results to disk using file name provided"
 	echo -e "       -s <url> : send jsonified YABS results to URL"
-	echo -e "       -p <servers> : specify custom iperf servers (format: host:port_range:name:location:network_modes)"
+	echo -e "       -p <servers> : specify custom iperf servers (format: host:port_or_range:name:location:network_modes)"
 	echo -e "                      multiple servers separated by commas"
-	echo -e "                      example: -p \"example.com:5201-5210:MyServer:New York (10G):IPv4|IPv6\""
+	echo -e "                      example: -p \"example.com:5201:MyServer:New York (10G):IPv4|IPv6\""
 	echo -e
 	echo -e "Detected Arch: $ARCH"
 	echo -e
@@ -861,7 +861,7 @@ fi
 #          (send and receive) are tested.
 # Parameters:
 #          1. URL - URL/domain name of the iperf server
-#          2. PORTS - the range of ports on which the iperf server operates
+#          2. PORTS - the range of ports or single port on which the iperf server operates
 #          3. HOST - the friendly name of the iperf server host/owner
 #          4. FLAGS - any flags that should be passed to the iperf command
 function iperf_test {
@@ -869,6 +869,7 @@ function iperf_test {
 	PORTS=$2
 	HOST=$3
 	FLAGS=$4
+	[[ $PORTS =~ ^[0-9]+$ ]] && PORTS="$PORTS-$PORTS"
 
 	# attempt the iperf send test 3 times, allowing for a slot to become available on the
 	#   server or to throw out any bad/error results
@@ -889,8 +890,8 @@ function iperf_test {
 			# if speed result is blank or bad (0.00), rerun, otherwise set counter to exit loop
 			[[ -z $SPEED || "$SPEED" == "0.00" ]] && I=$(( I + 1 )) || I=11
 		else
-			# if iperf server is not responding, set counter to exit, otherwise increment, sleep, and rerun
-			[[ "$IPERF_RUN_SEND" == *"unable to connect"* ]] && I=11 || I=$(( I + 1 )) && sleep 2
+			# every error gets all 3 attempts; different ports can behave differently
+			I=$(( I + 1 )) && sleep 2
 		fi
 		echo -en "\r\033[0K"
 	done
@@ -917,8 +918,8 @@ function iperf_test {
 			# if speed result is blank or bad (0.00), rerun, otherwise set counter to exit loop
 			[[ -z $SPEED || "$SPEED" == "0.00" ]] && J=$(( J + 1 )) || J=11
 		else
-			# if iperf server is not responding, set counter to exit, otherwise increment, sleep, and rerun
-			[[ "$IPERF_RUN_RECV" == *"unable to connect"* ]] && J=11 || J=$(( J + 1 )) && sleep 2
+			# every error gets all 3 attempts; different ports can behave differently
+			J=$(( J + 1 )) && sleep 2
 		fi
 		echo -en "\r\033[0K"
 	done
@@ -1038,12 +1039,12 @@ if [ -z "$SKIP_IPERF" ]; then
 		# parse the custom iperf servers and add them to the array
 		IFS=',' read -ra CUSTOM_SERVERS <<< "$IPERF_SERVERS"
 		for server in "${CUSTOM_SERVERS[@]}"; do
-			# parse server definition: host:port_range:name:location:network_modes
+			# parse server definition: host:port_or_range:name:location:network_modes
 			IFS=':' read -ra SERVER_PARTS <<< "$server"
 			if [ ${#SERVER_PARTS[@]} -eq 5 ]; then
 				IPERF_LOCS+=("${SERVER_PARTS[0]}" "${SERVER_PARTS[1]}" "${SERVER_PARTS[2]}" "${SERVER_PARTS[3]}" "${SERVER_PARTS[4]}")
 			else
-				echo -e "Invalid server format: $server (expected format: host:port_range:name:location:network_modes)"
+				echo -e "Invalid server format: $server (expected format: host:port_or_range:name:location:network_modes)"
 			fi
 		done
 	fi

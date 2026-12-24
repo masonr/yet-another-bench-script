@@ -62,7 +62,7 @@ curl -sL yabs.sh | bash -s -- -flags
 | -j | Prints a JSON representation of the results to the screen |
 | -w \<filename\> | Writes the JSON results to a file using the file name provided |
 | -s \<url\> | Sends a JSON representation of the results to the designated URL(s) (see section below) |
-| -p \<servers\> | Uses custom iperf server(s) instead of the defaults; format entries as `host:port_range:name:location:network_modes` and separate multiple servers with commas (example: `-p "example.com:5201-5210:MyServer:New York (10G):IPv4\|IPv6"`) |
+| -p \<servers\> | Uses custom iperf server(s) instead of the defaults; format entries as `host:port_or_range:name:location:network_modes` and separate multiple servers with commas (example: `-p "example.com:5201:MyServer:New York (10G):IPv4\|IPv6"`) |
 
 Options can be grouped together to skip multiple tests, i.e. `-fg` to skip the disk and system performance tests (effectively only testing network performance).
 
@@ -93,7 +93,7 @@ Example JSON output: [example.json](bin/example.json).
 ## Tests Conducted
 
 * **[fio](https://github.com/axboe/fio)** - the most comprehensive I/O testing software available, fio grants the ability to evaluate disk performance in a variety of methods with a variety of options. Four random read and write fio disk tests are conducted as part of this script with 4k, 64k, 512k, and 1m block sizes. The tests are designed to evaluate disk throughput in near-real world (using random) scenarios with a 50/50 split (50% reads and 50% writes per test).
-* **[iperf3](https://github.com/esnet/iperf)** - the industry standard for testing download and upload speeds to various locations. This script utilizes iperf3 with 8 parallel threads and tests both download and upload speeds. If an iperf server is busy after 5 tries, the speed test for that location/direction is skipped.
+* **[iperf3](https://github.com/esnet/iperf)** - the industry standard for testing download and upload speeds to various locations. This script utilizes iperf3 with 8 parallel threads and tests both download and upload speeds. If an iperf server cannot provide a usable result after 3 tries, the speed test for that location/direction is reported as busy.
 * **[Geekbench](https://www.geekbench.com/)** - Geekbench is a benchmarking program that measures system performance, which is widely used in the tech community. The web URL is displayed to be able to see complete test and individual benchmark results and allow comparison to other geekbench'd systems. The claim URL to add the Geekbench result to your Geekbench profile is written to a file in the directory that this script is executed from. By default, Geekbench 6 is the only Geekbench test performed, however, Geekbench 4, 5, and/or 7 can also be toggled on by passing the appropriate flag.
 
 ### Security Notice
